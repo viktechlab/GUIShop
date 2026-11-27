@@ -3,7 +3,6 @@ package com.pablo67340.guishop.listenable;
 import com.cryptomorin.xseries.XEnchantment;
 import com.cryptomorin.xseries.XMaterial;
 import com.cryptomorin.xseries.XSound;
-
 import com.pablo67340.guishop.GUIShop;
 import com.pablo67340.guishop.config.Config;
 import com.pablo67340.guishop.definition.Item;
@@ -11,12 +10,14 @@ import com.pablo67340.guishop.definition.PotionInfo;
 import com.pablo67340.guishop.gui.SimpleGui;
 import com.pablo67340.guishop.statistics.StatisticsManager;
 import com.pablo67340.guishop.util.PDCUtil;
+import com.pablo67340.guishop.util.SchedulerUtil;
 import com.pablo67340.guishop.util.SkullCreator;
+import com.pablo67340.guishop.util.StringUtil;
 import lombok.Getter;
-import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.ItemFlag;
@@ -24,63 +25,48 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.EnchantmentStorageMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.PotionMeta;
-
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import com.pablo67340.guishop.util.SchedulerUtil;
 
 import java.math.BigDecimal;
 import java.util.*;
 
-import com.pablo67340.guishop.util.StringUtil;
-import org.bukkit.event.inventory.ClickType;
-
 class Quantity {
 
-    /**
-     * The item currently being targetted.
-     */
     private final Item item;
-
-    /**
-     * The GUI that will be displayed.
-     */
     private SimpleGui GUI;
-
-    /**
-     * The map containing the sell increments.
-     */
-    private final Map<Integer, Integer> qty = new HashMap<>();
-
-    /**
-     * The instance of the {@link Shop} that spawned this Quantity.
-     */
     private final Shop currentShop;
 
     @Getter
     private final Player player;
 
-    /**
-     * Flag to track if player clicked back button (to prevent onClose from reopening shop)
-     */
     private boolean clickedBack = false;
-    
-    /**
-     * The page index the player was on when opening this Quantity GUI.
-     * Used to return to the same page when going back.
-     */
     private final int returnPage;
+
+    private int currentQuantity = 1;
+    private int maxQuantity = 64;
 
     Quantity(Item item, Shop shop, Player input) {
         this.item = item;
         this.currentShop = shop;
         this.player = input;
         this.returnPage = shop.getCurrentPage();
+
+        try {
+            Optional<XMaterial> mat = XMaterial.matchXMaterial(item.getMaterial());
+            if (mat.isPresent() && mat.get().parseMaterial() != null) {
+                this.maxQuantity = mat.get().parseMaterial().getMaxStackSize();
+            }
+        } catch (Exception ignored) {
+            this.maxQuantity = 64;
+        }
+
+        if (item.getQuantityValue() != null && item.getQuantityValue().getQuantity() > 0) {
+            this.currentQuantity = Math.min(item.getQuantityValue().getQuantity(), this.maxQuantity);
+        }
     }
 
-    /**
-     * Opens the GUI to sell the items in.
-     */
     void open() {
         GUI.setCloseHandler(this::onClose);
         GUI.setTopClickHandler(this::onQuantityClick);
@@ -88,186 +74,223 @@ class Quantity {
         GUI.show(player);
     }
 
-    /**
-     * Preloads the inventory to display items.
-     */
     public Quantity loadInventory() {
         GUI = new SimpleGui(5, Config.getTitlesConfig().getQtyTitle());
-        int multiplier = 1;
-
-        for (int x = 19; x <= 25; x++) {
-            ItemStack itemStack = XMaterial.matchXMaterial(item.getMaterial()).get().parseItem();
-
-            if (item.hasPotion()) {
-                PotionInfo pi = item.getPotionInfo();
-
-                if (pi.getSplash()) {
-                    itemStack = new ItemStack(Material.SPLASH_POTION);
-                }
-                PotionMeta pm = (PotionMeta) itemStack.getItemMeta();
-
-                try {
-                    pm.addCustomEffect(new PotionEffect(PotionEffectType.getByName(pi.getType()), pi.getUpgraded() ? 2 : 1, pi.getExtended() ? 1 : 0), pi.getSplash());
-                } catch (IllegalArgumentException ex) {
-                    if (ex.getMessage().contains("upgradable")) {
-                        GUIShop.getINSTANCE().getLogUtil().log("Potion: " + pi.getType() + " Is not upgradable. Please fix this in menu.yml. Potion has automatically been downgraded.");
-                        pi.setUpgraded(false);
-                        pm.addCustomEffect(new PotionEffect(PotionEffectType.getByName(pi.getType()), pi.getUpgraded() ? 2 : 1, pi.getExtended() ? 1 : 0), pi.getSplash());
-                    } else if (ex.getMessage().contains("extended")) {
-                        GUIShop.getINSTANCE().getLogUtil().log("Potion: " + pi.getType() + " Is not extendable. Please fix this in menu.yml. Potion has automatically been downgraded.");
-                        pi.setExtended(false);
-                        pm.addCustomEffect(new PotionEffect(PotionEffectType.getByName(pi.getType()), pi.getUpgraded() ? 2 : 1, pi.getExtended() ? 1 : 0), pi.getSplash());
-                    }
-                }
-                itemStack.setItemMeta(pm);
-
-            }
-
-            itemStack.setAmount(multiplier);
-            ItemMeta itemMeta = itemStack.getItemMeta();
-            List<String> lore = new ArrayList<>();
-
-            lore.add(item.getBuyLore(multiplier));
-            lore.add(item.getSellLore(multiplier));
-
-            if (item.hasShopLore()) {
-                item.getShopLore().forEach(str -> {
-                    lore.add(ChatColor.translateAlternateColorCodes('&', str));
-                });
-            }
-
-            itemMeta.setLore(lore);
-
-            if ((item.getQuantityValue() != null && item.getQuantityValue().getQuantity() > -1) && x >= 20) {
-                break;
-            }
-
-            if (item.hasShopName()) {
-                itemMeta.setDisplayName(ChatColor.translateAlternateColorCodes('&', item.getShopName()));
-            } else if (Item.isSpawnerItem(itemStack)) {
-                String mobName = item.getMobType();
-                mobName = mobName.toLowerCase();
-                mobName = mobName.substring(0, 1).toUpperCase() + mobName.substring(1).replace("_", " ");
-                itemMeta.setDisplayName(mobName + " Spawner");
-            }
-
-            if (item.hasCustomModelID()) {
-                itemMeta.setCustomModelData(item.getCustomModelData());
-            }
-
-            if (item.hasItemFlags()) {
-                itemMeta.addItemFlags((ItemFlag[]) item.getItemFlags().toArray());
-            }
-
-            if (item.hasEnchantments()) {
-                if (itemStack.getType() == Material.ENCHANTED_BOOK) {
-                    EnchantmentStorageMeta meta = (EnchantmentStorageMeta) itemMeta;
-                    for (String enc : item.getEnchantments()) {
-                        String enchantment = StringUtil.substringBefore(enc, ":");
-                        String level = StringUtil.substringAfter(enc, ":");
-                        assert meta != null;
-                        meta.addStoredEnchant(XEnchantment.matchXEnchantment(enchantment).get().getEnchant(), Integer.parseInt(level), true);
-                        itemStack.setItemMeta(meta);
-                    }
-                } else {
-                    for (String enc : item.getEnchantments()) {
-                        String enchantment = StringUtil.substringBefore(enc, ":");
-                        String level = StringUtil.substringAfter(enc, ":");
-                        itemMeta.addEnchant(XEnchantment.matchXEnchantment(enchantment).get().getEnchant(), Integer.parseInt(level), true);
-                        itemStack.setItemMeta(itemMeta);
-                    }
-                }
-            } else {
-                itemStack.setItemMeta(itemMeta);
-            }
-
-            if (itemStack.getType() == XMaterial.matchXMaterial("PLAYER_HEAD").get().parseMaterial() && item.hasSkullUUID()) {
-                itemStack = SkullCreator.itemFromBase64(itemStack, SkullCreator.getBase64FromUUID(item.getSkullUUID()), item.getSkullUUID());
-            }
-
-            if (item.hasNBT()) {
-                // Store custom-nbt value in PDC for reference
-                PDCUtil.setString(itemStack, PDCUtil.KEY_CUSTOM_NBT, item.getNBT());
-            }
-
-            GUI.setItem(x, itemStack);
-            qty.put(x, multiplier);
-            multiplier *= 2;
-        }
-
-        // Add back button at slot 44
-        GUI.setItem(44, createBackButton());
-
+        renderButtons();
         return this;
     }
 
-    /**
-     * Creates the back button (red glass pane) for returning to shop.
-     */
+    private void renderButtons() {
+        GUI.setItem(19, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&lSet 1", "&7Set quantity to &f1"));
+        GUI.setItem(20, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&l-10", "&7Decrease quantity by &f10"));
+        GUI.setItem(21, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&l-1", "&7Decrease quantity by &f1"));
+
+        GUI.setItem(22, buildPreviewItem());
+
+        GUI.setItem(23, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+1", "&7Increase quantity by &f1"));
+        GUI.setItem(24, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+10", "&7Increase quantity by &f10"));
+        GUI.setItem(25, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&lSet " + maxQuantity, "&7Set quantity to &f" + maxQuantity));
+
+        GUI.setItem(40, createConfirmButton());
+        GUI.setItem(44, createBackButton());
+    }
+
+    private ItemStack createAdjustButton(XMaterial material, String name, String loreLine) {
+        ItemStack button = material.parseItem();
+        ItemMeta meta = button.getItemMeta();
+        meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', name));
+        meta.setLore(Collections.singletonList(ChatColor.translateAlternateColorCodes('&', loreLine)));
+        meta.getPersistentDataContainer().set(PDCUtil.KEY_GUI_ELEMENT, PersistentDataType.STRING, "true");
+        button.setItemMeta(meta);
+        return button;
+    }
+
+    private ItemStack createConfirmButton() {
+        ItemStack confirm = XMaterial.EMERALD_BLOCK.parseItem();
+        ItemMeta meta = confirm.getItemMeta();
+        meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', "&a&lConfirm Purchase"));
+        List<String> lore = new ArrayList<>();
+        lore.add(ChatColor.translateAlternateColorCodes('&', "&7Amount: &e" + currentQuantity));
+        lore.add(item.getBuyLore(currentQuantity));
+        lore.add(ChatColor.translateAlternateColorCodes('&', "&eClick to buy!"));
+        meta.setLore(lore);
+        meta.getPersistentDataContainer().set(PDCUtil.KEY_GUI_ELEMENT, PersistentDataType.STRING, "true");
+        confirm.setItemMeta(meta);
+        return confirm;
+    }
+
+    private ItemStack buildPreviewItem() {
+        ItemStack itemStack = XMaterial.matchXMaterial(item.getMaterial()).get().parseItem();
+
+        if (item.hasPotion()) {
+            PotionInfo pi = item.getPotionInfo();
+            if (pi.getSplash()) {
+                itemStack = new ItemStack(Material.SPLASH_POTION);
+            }
+            PotionMeta pm = (PotionMeta) itemStack.getItemMeta();
+            try {
+                pm.addCustomEffect(new PotionEffect(PotionEffectType.getByName(pi.getType()), pi.getUpgraded() ? 2 : 1, pi.getExtended() ? 1 : 0), pi.getSplash());
+            } catch (IllegalArgumentException ex) {
+                if (ex.getMessage().contains("upgradable")) {
+                    pi.setUpgraded(false);
+                    pm.addCustomEffect(new PotionEffect(PotionEffectType.getByName(pi.getType()), 1, pi.getExtended() ? 1 : 0), pi.getSplash());
+                } else if (ex.getMessage().contains("extended")) {
+                    pi.setExtended(false);
+                    pm.addCustomEffect(new PotionEffect(PotionEffectType.getByName(pi.getType()), pi.getUpgraded() ? 2 : 1, 0), pi.getSplash());
+                }
+            }
+            itemStack.setItemMeta(pm);
+        }
+
+        itemStack.setAmount(currentQuantity);
+        ItemMeta itemMeta = itemStack.getItemMeta();
+        List<String> lore = new ArrayList<>();
+
+        lore.add(ChatColor.translateAlternateColorCodes('&', "&7Selected Quantity: &e" + currentQuantity));
+        lore.add(item.getBuyLore(currentQuantity));
+        lore.add(item.getSellLore(currentQuantity));
+
+        if (item.hasShopLore()) {
+            item.getShopLore().forEach(str -> lore.add(ChatColor.translateAlternateColorCodes('&', str)));
+        }
+
+        itemMeta.setLore(lore);
+
+        if (item.hasShopName()) {
+            itemMeta.setDisplayName(ChatColor.translateAlternateColorCodes('&', item.getShopName()));
+        } else if (Item.isSpawnerItem(itemStack)) {
+            String mobName = item.getMobType().toLowerCase();
+            mobName = mobName.substring(0, 1).toUpperCase() + mobName.substring(1).replace("_", " ");
+            itemMeta.setDisplayName(mobName + " Spawner");
+        }
+
+        if (item.hasCustomModelID()) {
+            itemMeta.setCustomModelData(item.getCustomModelData());
+        }
+
+        if (item.hasItemFlags()) {
+            for (ItemFlag flag : item.getItemFlags()) {
+                itemMeta.addItemFlags(flag);
+            }
+        }
+
+        if (item.hasEnchantments()) {
+            if (itemStack.getType() == Material.ENCHANTED_BOOK) {
+                EnchantmentStorageMeta meta = (EnchantmentStorageMeta) itemMeta;
+                for (String enc : item.getEnchantments()) {
+                    String enchantment = StringUtil.substringBefore(enc, ":");
+                    String level = StringUtil.substringAfter(enc, ":");
+                    meta.addStoredEnchant(XEnchantment.matchXEnchantment(enchantment).get().getEnchant(), Integer.parseInt(level), true);
+                }
+                itemStack.setItemMeta(meta);
+            } else {
+                for (String enc : item.getEnchantments()) {
+                    String enchantment = StringUtil.substringBefore(enc, ":");
+                    String level = StringUtil.substringAfter(enc, ":");
+                    itemMeta.addEnchant(XEnchantment.matchXEnchantment(enchantment).get().getEnchant(), Integer.parseInt(level), true);
+                }
+                itemStack.setItemMeta(itemMeta);
+            }
+        } else {
+            itemStack.setItemMeta(itemMeta);
+        }
+
+        if (itemStack.getType() == XMaterial.matchXMaterial("PLAYER_HEAD").get().parseMaterial() && item.hasSkullUUID()) {
+            itemStack = SkullCreator.itemFromBase64(itemStack, SkullCreator.getBase64FromUUID(item.getSkullUUID()), item.getSkullUUID());
+        }
+
+        if (item.hasNBT()) {
+            PDCUtil.setString(itemStack, PDCUtil.KEY_CUSTOM_NBT, item.getNBT());
+        }
+
+        return itemStack;
+    }
+
     private ItemStack createBackButton() {
         ItemStack backButton = XMaterial.RED_STAINED_GLASS_PANE.parseItem();
         ItemMeta meta = backButton.getItemMeta();
         meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', "&c&lBack"));
-        java.util.List<String> lore = new java.util.ArrayList<>();
-        lore.add(ChatColor.translateAlternateColorCodes('&', "&7Return to shop"));
-        meta.setLore(lore);
-        // Mark as GUI element
-        meta.getPersistentDataContainer().set(PDCUtil.KEY_GUI_ELEMENT, 
-            org.bukkit.persistence.PersistentDataType.STRING, "true");
+        meta.setLore(Collections.singletonList(ChatColor.translateAlternateColorCodes('&', "&7Return to shop")));
+        meta.getPersistentDataContainer().set(PDCUtil.KEY_GUI_ELEMENT, PersistentDataType.STRING, "true");
         backButton.setItemMeta(meta);
         return backButton;
     }
-
-    /**
-     * Executes when an item is clicked inside the Quantity Inventory.
-     */
     private void onQuantityClick(InventoryClickEvent e) {
         e.setCancelled(true);
 
-        // Block off-hand swap
         if (e.getClick() == ClickType.valueOf("SWAP_OFFHAND")) {
             return;
         }
 
-        // Back button at slot 44
-        if (e.getSlot() == 44) {
-            // Set flag to prevent onClose from also opening shop
+        if (e.getClickedInventory() == null || e.getCurrentItem() == null || e.getCurrentItem().getType() == Material.AIR) {
+            return;
+        }
+
+        int slot = e.getSlot();
+
+        if (slot == 44) {
             clickedBack = true;
-            // Efficiently refresh only dynamic pricing lore without full reload
             currentShop.refreshDynamicPrices();
             currentShop.openAtPage(player, returnPage);
             return;
         }
 
-        if (e.getClickedInventory() == null) {
-            return;
+        boolean fixedQty = item.getQuantityValue() != null && item.getQuantityValue().getQuantity() > -1;
+
+        if (!fixedQty) {
+            switch (slot) {
+                case 19:
+                    currentQuantity = 1;
+                    renderButtons();
+                    GUI.update();
+                    return;
+                case 20:
+                    currentQuantity = Math.max(1, currentQuantity - 10);
+                    renderButtons();
+                    GUI.update();
+                    return;
+                case 21:
+                    currentQuantity = Math.max(1, currentQuantity - 1);
+                    renderButtons();
+                    GUI.update();
+                    return;
+                case 23:
+                    currentQuantity = Math.min(maxQuantity, currentQuantity + 1);
+                    renderButtons();
+                    GUI.update();
+                    return;
+                case 24:
+                    currentQuantity = Math.min(maxQuantity, currentQuantity + 10);
+                    renderButtons();
+                    GUI.update();
+                    return;
+                case 25:
+                    currentQuantity = maxQuantity;
+                    renderButtons();
+                    GUI.update();
+                    return;
+                default:
+                    break;
+            }
         }
 
-        if (e.getCurrentItem() == null || e.getCurrentItem().getType() == Material.AIR) {
-            return;
+        if (slot == 40 || slot == 22) {
+            if (player.getInventory().firstEmpty() == -1) {
+                GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "full-inventory");
+                return;
+            }
+            buy(item, currentQuantity);
         }
-
-        if (player.getInventory().firstEmpty() == -1) {
-            GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "full-inventory");
-            return;
-        }
-
-        buy(item, qty.get(e.getSlot()));
     }
 
-    /**
-     * The inventory closeEvent handling for the Menu.
-     */
     private void onClose(InventoryCloseEvent e) {
-        // Don't reopen shop if player clicked the back button (we handle that separately)
         if (clickedBack) {
             clickedBack = false;
             return;
         }
-        
+
         if ((!Config.isDisableEscapeBack() || !Config.isDisableEscapeBackQuantity()) && !GUIShop.getINSTANCE().isReload) {
             SchedulerUtil.runAtEntityLater(player, () -> {
-                // Efficiently refresh only dynamic pricing lore without full reload
                 currentShop.refreshDynamicPrices();
                 currentShop.openAtPage(player, returnPage);
             }, 1L);
@@ -279,15 +302,13 @@ class Quantity {
             GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "cant-buy");
             return;
         }
-        
-        // Check if player has inventory space BEFORE taking money
+
         if (player.getInventory().firstEmpty() == -1) {
             GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "full-inventory");
             return;
         }
 
-        // If the quantity is 0
-        if (quantity == 0) {
+        if (quantity <= 0) {
             quantity = 1;
         }
 
@@ -296,7 +317,6 @@ class Quantity {
 
         try {
             Optional<XMaterial> material = XMaterial.matchXMaterial(item.getMaterial());
-
             if (material.isPresent() && material.get().parseMaterial().getMaxStackSize() < quantity) {
                 tooHighQuantity = true;
                 maxStackSize = material.get().parseMaterial().getMaxStackSize();
@@ -310,20 +330,11 @@ class Quantity {
         }
 
         BigDecimal priceToPay;
-
-        /*
-         * If the map is empty, then the items purchased don't overflow the player's
-         * inventory. Otherwise, we need to reimburse the player (subtract it from
-         * priceToPay).
-         */
-        double priceToReimburse = 0D;
-
         Runnable dynamicPricingUpdate = null;
 
-        // sell price must be defined and nonzero for dynamic pricing to work
-        com.pablo67340.guishop.api.DynamicPriceProvider dynamicProvider = 
+        com.pablo67340.guishop.api.DynamicPriceProvider dynamicProvider =
             item.shouldUseDynamicPricing() ? GUIShop.getINSTANCE().getMiscUtils().getDYNAMICPRICING() : null;
-        
+
         if (dynamicProvider != null && item.hasSellPrice()) {
             String itemString = item.getItemString();
             int finalQuantity = quantity;
@@ -333,15 +344,11 @@ class Quantity {
             priceToPay = item.getBuyPriceAsDecimal().multiply(BigDecimal.valueOf(quantity));
         }
 
-        priceToPay = priceToPay.subtract(BigDecimal.valueOf(priceToReimburse));
-
         String currencyPrefix = GUIShop.getINSTANCE().getConfigManager().getMessageSystem().translate("messages.currency-prefix");
         String currencySuffix = GUIShop.getINSTANCE().getConfigManager().getMessageSystem().translate("messages.currency-suffix");
         String amount = currencyPrefix + priceToPay + currencySuffix;
 
-        // Check if the transition was successful
         if (GUIShop.getINSTANCE().getMiscUtils().getECONOMY().withdrawPlayer(player, priceToPay.doubleValue()).transactionSuccess()) {
-            // If the player has the sound enabled, play it
             if (Config.isSoundEnabled()) {
                 player.playSound(player.getLocation(), XSound.matchXSound(Config.getSound()).get().parseSound(), 1, 1);
             }
@@ -354,24 +361,19 @@ class Quantity {
 
             ItemStack purchasedItem = item.toBuyItemStack(quantity, player, currentShop);
             HashMap<Integer, ItemStack> overflow = player.getInventory().addItem(purchasedItem);
-            
-            // Handle any items that couldn't be added (safety net for edge cases)
+
             if (!overflow.isEmpty()) {
-                // Calculate refund for items that couldn't fit
                 int itemsNotAdded = overflow.values().stream().mapToInt(ItemStack::getAmount).sum();
                 if (itemsNotAdded > 0 && itemsNotAdded < quantity) {
-                    // Partial purchase - refund the difference
                     BigDecimal refundPerItem = item.getBuyPriceAsDecimal();
                     BigDecimal refundAmount = refundPerItem.multiply(BigDecimal.valueOf(itemsNotAdded));
                     GUIShop.getINSTANCE().getMiscUtils().getECONOMY().depositPlayer(player, refundAmount.doubleValue());
                     GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "partial-purchase", quantity - itemsNotAdded);
                 } else if (itemsNotAdded == quantity) {
-                    // Nothing was added - full refund
                     GUIShop.getINSTANCE().getMiscUtils().getECONOMY().depositPlayer(player, priceToPay.doubleValue());
                     GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "full-inventory");
                     return;
                 }
-                // Drop overflow items at player's feet as last resort
                 for (ItemStack overflowItem : overflow.values()) {
                     player.getWorld().dropItemNaturally(player.getLocation(), overflowItem);
                 }
@@ -379,11 +381,10 @@ class Quantity {
 
             GUIShop.getINSTANCE().getLogUtil().transactionLog(
                     "Player " + player.getName() + " bought item " + item.getMaterial() + " in shop " + currentShop.getShop() + " for " + priceToPay.toPlainString() + " money! Stacksize: " + quantity);
-            
-            // Track purchase statistics
+
             StatisticsManager statsManager = StatisticsManager.getInstance();
             if (statsManager != null && statsManager.isAvailable()) {
-                statsManager.recordPurchase(player, item.getMaterial(), quantity, priceToPay);
+                statsManager.recordPurchase(player, item.getMaterial(), quantity, priceToPay.doubleValue());
             }
         } else {
             GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "not-enough-money", amount);
