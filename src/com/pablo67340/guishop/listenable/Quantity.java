@@ -56,14 +56,14 @@ class Quantity {
         try {
             Optional<XMaterial> mat = XMaterial.matchXMaterial(item.getMaterial());
             if (mat.isPresent() && mat.get().parseMaterial() != null) {
-                this.maxQuantity = mat.get().parseMaterial().getMaxStackSize();
+                this.maxQuantity = Math.max(1, mat.get().parseMaterial().getMaxStackSize());
             }
         } catch (Exception ignored) {
             this.maxQuantity = 64;
         }
 
         if (item.getQuantityValue() != null && item.getQuantityValue().getQuantity() > 0) {
-            this.currentQuantity = Math.min(item.getQuantityValue().getQuantity(), this.maxQuantity);
+            this.currentQuantity = Math.max(1, Math.min(item.getQuantityValue().getQuantity(), this.maxQuantity));
         }
     }
 
@@ -81,17 +81,38 @@ class Quantity {
     }
 
     private void renderButtons() {
-        GUI.setItem(19, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&lSet 1", "&7Set quantity to &f1"));
-        GUI.setItem(20, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&l-10", "&7Decrease quantity by &f10"));
-        GUI.setItem(21, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&l-1", "&7Decrease quantity by &f1"));
+        currentQuantity = Math.max(1, Math.min(currentQuantity, maxQuantity));
 
+        // Clear adjustment slots before re-rendering conditional buttons
+        for (int s : new int[]{19, 20, 21, 23, 24, 25}) {
+            GUI.setItem(s, new ItemStack(Material.AIR));
+        }
+
+        // Center item (click to confirm & buy)
         GUI.setItem(22, buildPreviewItem());
 
-        GUI.setItem(23, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+1", "&7Increase quantity by &f1"));
-        GUI.setItem(24, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+10", "&7Increase quantity by &f10"));
-        GUI.setItem(25, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&lSet " + maxQuantity, "&7Set quantity to &f" + maxQuantity));
+        boolean fixedQty = item.getQuantityValue() != null && item.getQuantityValue().getQuantity() > -1;
+        boolean isStackable = maxQuantity > 1 && !fixedQty;
 
-        GUI.setItem(40, createConfirmButton());
+        if (isStackable) {
+            // Left side: decrease buttons (only shown when valid so quantity can never drop below 1)
+            if (currentQuantity > 1) {
+                GUI.setItem(19, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&lSet 1", "&7Reset quantity to &f1"));
+                GUI.setItem(21, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&l-1", "&7Decrease quantity by &f1"));
+            }
+            if (currentQuantity > 10) {
+                GUI.setItem(20, createAdjustButton(XMaterial.RED_STAINED_GLASS_PANE, "&c&l-10", "&7Decrease quantity by &f10"));
+            }
+
+            // Right side: increase buttons (+1, +10, +64)
+            if (currentQuantity < maxQuantity) {
+                GUI.setItem(23, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+1", "&7Add &f1 &7to quantity"));
+                GUI.setItem(24, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+10", "&7Add &f10 &7to quantity"));
+                GUI.setItem(25, createAdjustButton(XMaterial.LIME_STAINED_GLASS_PANE, "&a&l+" + maxQuantity, "&7Add &f" + maxQuantity + " &7(max stack)"));
+            }
+        }
+
+        // Back button
         GUI.setItem(44, createBackButton());
     }
 
@@ -103,20 +124,6 @@ class Quantity {
         meta.getPersistentDataContainer().set(PDCUtil.KEY_GUI_ELEMENT, PersistentDataType.STRING, "true");
         button.setItemMeta(meta);
         return button;
-    }
-
-    private ItemStack createConfirmButton() {
-        ItemStack confirm = XMaterial.EMERALD_BLOCK.parseItem();
-        ItemMeta meta = confirm.getItemMeta();
-        meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', "&a&lConfirm Purchase"));
-        List<String> lore = new ArrayList<>();
-        lore.add(ChatColor.translateAlternateColorCodes('&', "&7Amount: &e" + currentQuantity));
-        lore.add(item.getBuyLore(currentQuantity));
-        lore.add(ChatColor.translateAlternateColorCodes('&', "&eClick to buy!"));
-        meta.setLore(lore);
-        meta.getPersistentDataContainer().set(PDCUtil.KEY_GUI_ELEMENT, PersistentDataType.STRING, "true");
-        confirm.setItemMeta(meta);
-        return confirm;
     }
 
     private ItemStack buildPreviewItem() {
@@ -146,9 +153,10 @@ class Quantity {
         ItemMeta itemMeta = itemStack.getItemMeta();
         List<String> lore = new ArrayList<>();
 
-        lore.add(ChatColor.translateAlternateColorCodes('&', "&7Selected Quantity: &e" + currentQuantity));
+        lore.add(ChatColor.translateAlternateColorCodes('&', "&7Quantity: &e" + currentQuantity));
         lore.add(item.getBuyLore(currentQuantity));
         lore.add(item.getSellLore(currentQuantity));
+        lore.add(ChatColor.translateAlternateColorCodes('&', "&a&lClick item to confirm purchase!"));
 
         if (item.hasShopLore()) {
             item.getShopLore().forEach(str -> lore.add(ChatColor.translateAlternateColorCodes('&', str)));
@@ -169,8 +177,8 @@ class Quantity {
         }
 
         if (item.hasItemFlags()) {
-            for (ItemFlag flag : item.getItemFlags()) {
-                itemMeta.addItemFlags(flag);
+            for (String flag : item.getItemFlags()) {
+                itemMeta.addItemFlags(ItemFlag.valueOf(flag));
             }
         }
 
@@ -236,50 +244,65 @@ class Quantity {
         }
 
         boolean fixedQty = item.getQuantityValue() != null && item.getQuantityValue().getQuantity() > -1;
+        boolean isStackable = maxQuantity > 1 && !fixedQty;
 
-        if (!fixedQty) {
+        if (isStackable) {
             switch (slot) {
                 case 19:
-                    currentQuantity = 1;
-                    renderButtons();
-                    GUI.update();
+                    if (currentQuantity > 1) {
+                        currentQuantity = 1;
+                        renderButtons();
+                        GUI.update();
+                    }
                     return;
                 case 20:
-                    currentQuantity = Math.max(1, currentQuantity - 10);
-                    renderButtons();
-                    GUI.update();
+                    if (currentQuantity > 10) {
+                        currentQuantity = Math.max(1, currentQuantity - 10);
+                        renderButtons();
+                        GUI.update();
+                    }
                     return;
                 case 21:
-                    currentQuantity = Math.max(1, currentQuantity - 1);
-                    renderButtons();
-                    GUI.update();
+                    if (currentQuantity > 1) {
+                        currentQuantity = Math.max(1, currentQuantity - 1);
+                        renderButtons();
+                        GUI.update();
+                    }
                     return;
                 case 23:
-                    currentQuantity = Math.min(maxQuantity, currentQuantity + 1);
-                    renderButtons();
-                    GUI.update();
+                    if (currentQuantity < maxQuantity) {
+                        currentQuantity = Math.min(maxQuantity, currentQuantity + 1);
+                        renderButtons();
+                        GUI.update();
+                    }
                     return;
                 case 24:
-                    currentQuantity = Math.min(maxQuantity, currentQuantity + 10);
-                    renderButtons();
-                    GUI.update();
+                    if (currentQuantity < maxQuantity) {
+                        currentQuantity = Math.min(maxQuantity, currentQuantity + 10);
+                        renderButtons();
+                        GUI.update();
+                    }
                     return;
                 case 25:
-                    currentQuantity = maxQuantity;
-                    renderButtons();
-                    GUI.update();
+                    if (currentQuantity < maxQuantity) {
+                        currentQuantity = Math.min(maxQuantity, currentQuantity + maxQuantity);
+                        renderButtons();
+                        GUI.update();
+                    }
                     return;
                 default:
                     break;
             }
         }
 
-        if (slot == 40 || slot == 22) {
+        // Clicking the center preview item confirms and purchases the selected quantity
+        if (slot == 22) {
             if (player.getInventory().firstEmpty() == -1) {
                 GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "full-inventory");
                 return;
             }
-            buy(item, currentQuantity);
+            int safeQuantity = Math.max(1, Math.min(currentQuantity, maxQuantity));
+            buy(item, safeQuantity);
         }
     }
 
@@ -384,7 +407,7 @@ class Quantity {
 
             StatisticsManager statsManager = StatisticsManager.getInstance();
             if (statsManager != null && statsManager.isAvailable()) {
-                statsManager.recordPurchase(player, item.getMaterial(), quantity, priceToPay.doubleValue());
+                statsManager.recordPurchase(player, item.getMaterial(), quantity, priceToPay);
             }
         } else {
             GUIShop.getINSTANCE().getMiscUtils().sendPrefix(player, "not-enough-money", amount);
